@@ -28,110 +28,98 @@ VertData VSDefault(VertData v_in)
 	return vert_out;
 }
 
-int getBayer4(int val) {
-	
-	int4 bayer4[4];
+int getBayer4(int x, int y)
+{
+	const int bayer4[16] = {
+		 0,  8,  2, 10,
+		12,  4, 14,  6,
+		 3, 11,  1,  9,
+		15,  7, 13,  5
+	};
 
-	bayer4[0] = int4(0, 8, 2, 10);
-	bayer4[1] = int4(12, 4, 14, 6);
-	bayer4[2] = int4(3, 11, 1, 9);
-	bayer4[3] = int4(15, 7, 13, 5);
-
-	int idx = int(val*0.25);
-	int idy = (idx * 4) - 1;
-
-	return bayer4[idx][val-idy];
-
+	int idx = clamp(x, 0, 3) + clamp(y, 0, 3) * 4;
+	return bayer4[idx];
 }
 
-int getBayer8(int val) {
+int getBayer8(int x, int y)
+{
+	const int bayer8[64] = {
+		 0, 32,  8, 40,  2, 34, 10, 42,
+		48, 16, 56, 24, 50, 18, 58, 26,
+		12, 44,  4, 36, 14, 46,  6, 38,
+		60, 28, 52, 20, 62, 30, 54, 22,
+		 3, 35, 11, 43,  1, 33,  9, 41,
+		51, 19, 59, 27, 49, 17, 57, 25,
+		15, 47,  7, 39, 13, 45,  5, 37,
+		63, 31, 55, 23, 61, 29, 53, 21
+	};
 
-	int4 bayer8[16];
-
-	bayer8[0] = int4(0, 32, 8, 40);
-	bayer8[1] = int4(2, 34, 10, 42);
-	bayer8[2] = int4(48, 16, 56, 24);
-	bayer8[3] = int4(50, 18, 58, 26);
-	bayer8[4] = int4(12, 44,  4, 36);
-	bayer8[5] = int4(14, 46,  6, 38);
-	bayer8[6] = int4(60, 28, 52, 20);
-	bayer8[7] = int4(62, 30, 54, 22);
-	bayer8[8] = int4(3, 35, 11, 43);
-	bayer8[9] = int4(1, 33,  9, 41);
-	bayer8[10] = int4(51, 19, 59, 27);
-	bayer8[11] = int4(49, 17, 57, 25);
-	bayer8[12] = int4(15, 47,  7, 39);
-	bayer8[13] = int4(13, 45,  5, 37);
-	bayer8[14] = int4(63, 31, 55, 23);
-	bayer8[15] = int4(61, 29, 53, 21);
-
-	int idx = int(val*0.25);
-	int idy = (idx * 4) - 1;
-
-	return bayer8[idx][val-idy];
-
+	int idx = clamp(x, 0, 7) + clamp(y, 0, 7) * 8;
+	return bayer8[idx];
 }
 
-float4 PSDitherBayer2(VertData v_in) : TARGET 
+float quantizeChannel(float value, int levels)
+{
+	if (levels <= 1)
+		return 0.0;
+
+	float steps = float(levels - 1);
+	return saturate(floor(value * steps + 0.5) / steps);
+}
+
+float4 applyDitherAndQuantize(VertData v_in, float bayerValue, float scale)
 {
 	float4 col = image.Sample(textureSampler, v_in.uv);
+	float alpha = col.a;
 
+	// Evita ruído, bordas residuais e divisão por zero em áreas recortadas.
+	if (alpha <= 0.001)
+		return float4(0.0, 0.0, 0.0, 0.0);
+
+	// Recupera RGB straight para aplicar dither/quantização sem escurecer bordas semi-transparentes.
+	float3 straightRgb = saturate(col.rgb / alpha);
+	float ditherOffset = spread * (bayerValue * scale - 0.5);
+
+	float3 dithered = saturate(straightRgb + ditherOffset);
+	float3 quantized;
+	quantized.r = quantizeChannel(dithered.r, redColorCount);
+	quantized.g = quantizeChannel(dithered.g, greenColorCount);
+	quantized.b = quantizeChannel(dithered.b, blueColorCount);
+
+	// Retorna em premultiplied alpha para o compositor do OBS.
+	return float4(quantized * alpha, alpha);
+}
+
+float4 PSDitherBayer2(VertData v_in) : TARGET
+{
 	int x = int(v_in.uv.x * texelWidth);
 	int y = int(v_in.uv.y * texelHeight);
 
-	int4 bayer2 = int4(0,2,3,1);
+	const int bayer2[4] = {
+		0, 2,
+		3, 1
+	};
 
-	float bayerValue = 0.0f;
-	bayerValue = float(bayer2[(x % 2) + (y % 2) * 2]) * (1.0f / 4.0f) - 0.5f;
-
-	float4 result = col + spread * bayerValue;
-
-	result.x = floor((redColorCount - 1.0) * result.x + 0.5) / (redColorCount - 1.0);
-	result.y = floor((greenColorCount - 1.0) * result.y + 0.5) / (greenColorCount - 1.0);
-	result.z = floor((blueColorCount - 1.0) * result.z + 0.5) / (blueColorCount - 1.0);
-	result.w = col.w;
-
-	return result;
+	int idx = (abs(x) % 2) + (abs(y) % 2) * 2;
+	return applyDitherAndQuantize(v_in, float(bayer2[idx]), 1.0 / 4.0);
 }
 
-float4 PSDitherBayer4(VertData v_in) : TARGET 
+float4 PSDitherBayer4(VertData v_in) : TARGET
 {
-	float4 col = image.Sample(textureSampler, v_in.uv);
-
 	int x = int(v_in.uv.x * texelWidth);
 	int y = int(v_in.uv.y * texelHeight);
 
-	float bayerValue = 0.0f;
-	bayerValue = float(getBayer4((x % 4) + (y % 4) * 4)) * (1.0f / 16.0f) - 0.5f;
-
-	float4 result = col + spread * bayerValue;
-
-	result.x = floor((redColorCount - 1.0) * result.x + 0.5) / (redColorCount - 1.0);
-	result.y = floor((greenColorCount - 1.0) * result.y + 0.5) / (greenColorCount - 1.0);
-	result.z = floor((blueColorCount - 1.0) * result.z + 0.5) / (blueColorCount - 1.0);
-	result.w = col.w;
-
-	return result;
+	float bayer = float(getBayer4(abs(x) % 4, abs(y) % 4));
+	return applyDitherAndQuantize(v_in, bayer, 1.0 / 16.0);
 }
 
-float4 PSDitherBayer8(VertData v_in) : TARGET 
+float4 PSDitherBayer8(VertData v_in) : TARGET
 {
-	float4 col = image.Sample(textureSampler, v_in.uv);
-
 	int x = int(v_in.uv.x * texelWidth);
 	int y = int(v_in.uv.y * texelHeight);
 
-	float bayerValue = 0.0f;
-	bayerValue = float(getBayer8((x % 8) + (y % 8) * 8)) * (1.0f / 64.0f) - 0.5f;
-	
-	float4 result = col + spread * bayerValue;
-
-	result.x = floor((redColorCount - 1.0) * result.x + 0.5) / (redColorCount - 1.0);
-	result.y = floor((greenColorCount - 1.0) * result.y + 0.5) / (greenColorCount - 1.0);
-	result.z = floor((blueColorCount - 1.0) * result.z + 0.5) / (blueColorCount - 1.0);
-	result.w = col.w;
-
-	return result;
+	float bayer = float(getBayer8(abs(x) % 8, abs(y) % 8));
+	return applyDitherAndQuantize(v_in, bayer, 1.0 / 64.0);
 }
 
 technique Draw

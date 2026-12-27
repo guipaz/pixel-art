@@ -47,11 +47,16 @@ static void pixel_art_plugin_destroy(void *data)
 
 	struct pixel_art_plugin_data *filter = data;
 
-	if (filter->effect) {
-		obs_enter_graphics();
-		gs_effect_destroy(filter->effect);
-		obs_leave_graphics();
+	obs_enter_graphics();
+	if (filter->render) {
+		gs_texrender_destroy(filter->render);
+		filter->render = NULL;
 	}
+	if (filter->effect) {
+		gs_effect_destroy(filter->effect);
+		filter->effect = NULL;
+	}
+	obs_leave_graphics();
 
 	bfree(data);
 }
@@ -116,8 +121,11 @@ void pixel_art_plugin_draw_frame(struct pixel_art_plugin_data *filter)
 	gs_enable_framebuffer_srgb(true);
 
 	gs_texture_t *tex = gs_texrender_get_texture(filter->render);
-	if (!tex)
+	if (!tex) {
+		gs_enable_framebuffer_srgb(previous);
+		gs_blend_state_pop();
 		return;
+	}
 
 	gs_effect_set_texture_srgb(gs_effect_get_param_by_name(effect, "image"),
 				   tex);
@@ -163,6 +171,10 @@ void pixel_art_downscale_render(void *data, obs_source_t *target,
 
 		gs_texrender_reset(filter->render);
 
+		struct vec4 clear_color;
+		vec4_zero(&clear_color);
+		gs_texrender_clear(filter->render, &clear_color);
+
 		current_width /= 2;
 		current_height /= 2;
 
@@ -189,6 +201,10 @@ void pixel_art_default_render(void *data, obs_source_t *target,
 	struct pixel_art_plugin_data *filter = data;
 
 	gs_texrender_reset(filter->render);
+
+	struct vec4 clear_color;
+	vec4_zero(&clear_color);
+	gs_texrender_clear(filter->render, &clear_color);
 
 	if (gs_texrender_begin_with_color_space(
 		    filter->render, filter->base_width, filter->base_height,
